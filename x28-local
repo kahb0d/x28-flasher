@@ -1,0 +1,9 @@
+#!/bin/sh
+# Run this checkout against the data of the packaged app (backup, images, run records) instead of ./private.
+#   ./x28-local wizard    the terminal menu
+#   ./x28-local           the page in a browser
+# mtkclient must be installed for the checkout first: python3 tools/recovery/setup_mtkclient.py
+# Do not run it while the packaged app is open: both share the "already running" marker.
+export X28_PRIVATE="${X28_PRIVATE:-$HOME/x28-flasher}"
+cd "$(dirname "$0")" || exit 1
+exec python3 tools/x28-flasher/x28_flasher.py "$@"
