@@ -1,7 +1,7 @@
 """The page's server: job output and prompts, and who may talk to it. Run: python3 tools/x28-flasher/test_gui.py"""
 import http.client
+import io
 import json
-import os
 import sys
 import tempfile
 import threading
@@ -9,6 +9,7 @@ import time
 import types
 import unittest
 import unittest.mock
+from contextlib import redirect_stdout
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -51,10 +52,14 @@ class JobTests(unittest.TestCase):
         self.assertEqual(seen, ['X28INFO {"hwcode": 2450}'])
 
     def test_stop_interrupts(self):
-        job = gui.Job("t", [sys.executable, "-c", "import time; time.sleep(30)"])
-        time.sleep(0.3)
-        job.stop()
-        self.assertTrue(wait(lambda: job.code is not None))
+        job = gui.Job("t", [sys.executable, "-c",
+                            "import signal, time; signal.signal(signal.SIGINT, signal.default_int_handler); print('ready'); time.sleep(30)"])
+        try:
+            self.assertTrue(wait(lambda: 'ready' in job.lines))
+            job.stop()
+            self.assertTrue(wait(lambda: job.code is not None))
+        finally:
+            job.stop(force=True)
 
 
 class FakeFl:
@@ -188,6 +193,22 @@ class SetupTests(unittest.TestCase):
 
 
 class RunningTests(unittest.TestCase):
+    def test_file_only_startup_keeps_login_token_out_of_stdout(self):
+        mock = unittest.mock
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(gui.os.environ, {"X28_STARTUP_FILE_ONLY": "1"}), \
+             mock.patch.object(gui, 'RUN_FILE', Path(folder) / 'running.json'), mock.patch.object(gui.signal, 'signal'), \
+             mock.patch.object(gui, 'running_server') as running, mock.patch.object(gui, 'ThreadingHTTPServer') as server, \
+             redirect_stdout(io.StringIO()) as output:
+            running.return_value = None
+            server.return_value.server_address = ('127.0.0.1', 12345)
+            startup = []
+            server.return_value.serve_forever.side_effect = lambda: startup.append(json.loads(gui.RUN_FILE.read_text()))
+            gui.serve(FakeFl, open_browser=False)
+            running.return_value = startup[0]
+            gui.serve(FakeFl, open_browser=False)
+            self.assertTrue(startup[0]['token'])
+            self.assertNotIn(startup[0]['token'], output.getvalue())
+
     def test_a_second_launch_finds_the_server_only_while_it_is_alive(self):
         run = Path(tempfile.mkdtemp()) / "running.json"
         with unittest.mock.patch.object(gui, "RUN_FILE", run):
@@ -329,33 +350,26 @@ class LiveSessionTests(unittest.TestCase):
         link.feed(f"{gui.MARK}X28DONE\n")  # not even an id: ignored, this command was not the one that ended
         self.assertIsNone(job.code)
 
-    def test_the_reader_survives_output_it_cannot_parse(self):
-        read, write = os.pipe()
-        job = object.__new__(gui.Job)
-        job.fd, job.code, job.cond = read, None, threading.Condition()
-        job.proc = types.SimpleNamespace(wait=lambda: 0)
-        seen = []
+    def test_a_line_hook_error_does_not_drop_output_or_completion_in_the_same_chunk(self):
+        def bad_status(line):
+            if line == 'bad status':
+                raise TypeError('bad status')
 
-        def feed(text):
-            seen.append(text)
-            if len(seen) == 1:
-                raise ValueError("too many values to unpack")
-        job.feed = feed
-        pump = threading.Thread(target=job._pump, daemon=True)
-        pump.start()
-        os.write(write, b"first")
-        self.assertTrue(wait(lambda: len(seen) == 1))
-        os.write(write, b"second")
-        os.close(write)
-        pump.join(5)
-        self.assertEqual(seen, ["first", "second"])
-        self.assertEqual(job.code, 0)  # without the guard the thread would have died at "first" and the job never end
+        link = self.link()
+        job = gui.RunJob('read', link, bad_status)
+        link.active = job
+        with unittest.mock.patch.object(gui.traceback, 'print_exc') as log:
+            link.feed(f'bad status\nfinal output\n{gui.MARK}X28DONE {job.id} 0\n')
+        log.assert_called_once_with()
+        self.assertEqual(job.lines, ['bad status', 'final output'])
+        self.assertEqual(job.code, 0)
 
 
 FAKE_HOST = r'''
-import queue, sys
+import queue, sys, types
 sys.path.insert(0, sys.argv[2])
-from session_host import listen, say
+from session_host import listen, run_command, say
+sys.modules['wizard'] = types.SimpleNamespace(run_action=lambda fl, action: 'guard identity mismatch: boot_a')
 commands = queue.Queue()
 listen(sys.argv[1], commands)
 print("waiting for the modem", flush=True)
@@ -364,8 +378,9 @@ while True:
     cmd = commands.get()
     if cmd["kind"] == "quit":
         sys.exit(0)
-    print("running " + cmd["script"], flush=True)
-    say("X28DONE %s 0" % cmd["id"])
+    print("running " + cmd["action"], flush=True)
+    code = run_command(None, cmd) if cmd["action"] == "flash" else 0
+    say(f"X28DONE {cmd['id']} {code}")
 '''
 
 
@@ -383,16 +398,16 @@ class LiveSessionProcessTests(unittest.TestCase):
             self.addCleanup(link.disconnect, True)
             app.session = link
             jobs = []
-            for name in ("one", "two"):
-                job = gui.RunJob("read", link)
+            for action in ("flash", "read"):
+                job = gui.RunJob(action, link)
                 link.active = job
-                self.assertTrue(link.submit({"kind": "script", "script": name, "argv": [], "env": {}, "id": job.id}))
+                self.assertTrue(link.submit({"kind": "action", "action": action, "id": job.id}))
                 with job.cond:
                     job.cond.wait_for(lambda: job.code is not None, timeout=10)
                 jobs.append(job)
-            self.assertEqual([j.code for j in jobs], [0, 0])
-            self.assertIn("running one", jobs[0].lines)
-            self.assertIn("running two", jobs[1].lines)
+            self.assertEqual([j.code for j in jobs], [1, 0])
+            self.assertIn("running flash", jobs[0].lines)
+            self.assertIn("running read", jobs[1].lines)
             self.assertTrue(link.connected)
             link.disconnect()
             self.assertIsNotNone(link.code)

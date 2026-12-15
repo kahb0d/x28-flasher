@@ -64,7 +64,10 @@ class Job:
                     line, self.tail = self.tail, ""
                     self.lines.append(line)
                     if self.on_line:
-                        self.on_line(line)
+                        try:
+                            self.on_line(line)
+                        except Exception:  # A bad status line must not hide later output or the completion marker.
+                            traceback.print_exc()
                 elif ch == "\r":
                     self.tail = ""
                 else:
@@ -91,10 +94,7 @@ class Job:
                     text = data.decode(errors="replace")
                 else:
                     text, pending = data[:err.start].decode(), data[err.start:]
-            try:
-                self.feed(terminal.feed(text) if os.name == "nt" else text)
-            except Exception:  # a marker this page cannot make sense of must not kill the reader: the job would never end for it
-                traceback.print_exc()
+            self.feed(terminal.feed(text) if os.name == "nt" else text)
         if os.name == "nt":
             self.feed(terminal.feed("", final=True))
         code = self.proc.wait()
@@ -191,15 +191,14 @@ class SessionLink(Job):
     def _handle(self, text):
         if text == "X28SESSION connected":
             self.connected = True
-        elif text.startswith("X28DONE "):
-            # "X28DONE <id> <code>": a malformed line must never end the reader, or the job stays "running" for the page forever.
+        elif self.active:
             parts = text.split(None, 2)
-            if self.active and len(parts) >= 2 and self.active.id == parts[1]:
+            if parts[:2] == ["X28DONE", self.active.id]:
                 job, self.active = self.active, None
                 try:
                     code = int(parts[2])
                 except (IndexError, ValueError):
-                    code = 1  # no code, or a message where it should be: the command failed
+                    code = 1  # Older hosts can put an error message in place of the exit code.
                 job.finish(code)
 
     def _reap(self):
@@ -680,10 +679,12 @@ def serve(fl, open_browser=True, port=0):
     # An app opened from Finder has a bare PATH: Docker (Build) lives in one of these.
     os.environ["PATH"] = os.pathsep.join([os.environ.get("PATH", ""), "/usr/local/bin", "/opt/homebrew/bin", "/Applications/Docker.app/Contents/Resources/bin"])
     open_browser = open_browser and not os.environ.get("X28_NO_BROWSER")  # the native window shows the page itself
+    file_only = os.environ.get("X28_STARTUP_FILE_ONLY")  # macOS reads RUN_FILE; its stdout goes to the log.
     restarted = "X28_PORT" in os.environ  # started again by /api/restart: same address, and the open page reconnects by itself
     if not restarted and (other := running_server()):  # opened the app twice: just show the page that is already up
         url = f"http://127.0.0.1:{other['port']}/?t={other['token']}"
-        print(f"x28-flasher is already running at {url}", flush=True)
+        if not file_only:
+            print(f"x28-flasher is already running at {url}", flush=True)
         if open_browser:
             webbrowser.open(url)
         return 0
@@ -703,7 +704,8 @@ def serve(fl, open_browser=True, port=0):
     RUN_FILE.parent.mkdir(mode=0o700, exist_ok=True)
     RUN_FILE.write_text(json.dumps({"pid": os.getpid(), "port": app.port, "token": app.token}))
     RUN_FILE.chmod(0o600)
-    print(f"x28-flasher is open at {url}\nPress Ctrl-C here to quit.", flush=True)
+    if not file_only:
+        print(f"x28-flasher is open at {url}\nPress Ctrl-C here to quit.", flush=True)
     if open_browser and not restarted:
         webbrowser.open(url)
     def terminated(*_):  # the native window closing: let go of the modem as well
