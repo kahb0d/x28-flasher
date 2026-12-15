@@ -246,8 +246,8 @@ class FrozenBuildTests(unittest.TestCase):
     def test_frozen_build_runs_the_scripts_with_the_binarys_own_interpreter_and_passes_no_key_flag_without_a_key(self):
         inputs = {"stock": "s", "modern": "m", "extra_ipks": ["a"], "kmods": "km", "feed": ["f"]}
         cmds = images.local_commands(inputs, Path("/w"), Path("/o/img"), Path("/repo"), ["/app/x28-flasher", "--run-script"])
-        self.assertEqual(cmds[0][:3], ["/app/x28-flasher", "--run-script", "/repo/tools/build/stage_native.py"])
-        self.assertEqual(cmds[1][:3], ["/app/x28-flasher", "--run-script", "/repo/tools/build/first_boot.py"])
+        self.assertEqual(cmds[0][:3], ["/app/x28-flasher", "--run-script", str(Path("/repo/tools/build/stage_native.py"))])
+        self.assertEqual(cmds[1][:3], ["/app/x28-flasher", "--run-script", str(Path("/repo/tools/build/first_boot.py"))])
         self.assertNotIn("--public-key", cmds[1])
         self.assertEqual(cmds[1][cmds[1].index("--kmods") + 1], "km")
 
