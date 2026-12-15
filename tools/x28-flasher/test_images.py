@@ -232,17 +232,14 @@ class InputTests(unittest.TestCase):
         self.assertIn(f"{Path('/b/rootfs_b.bin')}:/in/rootfs_b.bin:ro", cmd)  # host side in the platform's form, as Docker takes it
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ReleaseListTests(unittest.TestCase):
     def test_lists_only_releases_with_the_userspace_tarball(self):
         rels = [{"tag_name": "v0.60.0", "published_at": "2026-11-06T01:00:00Z", "prerelease": True, "assets": [{"name": "x28-assembly-v0.60.0.tar.gz"}]},
                 {"tag_name": "feed-2", "assets": [{"name": "ipset.ipk"}]},
                 {"tag_name": "v0.59.0", "published_at": "2026-11-05T01:00:00Z", "assets": [{"name": "x28-assembly-v0.59.0.tar.gz"}]}]
         got = images.releases(fetch=lambda url: json.dumps(rels).encode())
-        self.assertEqual(got, [{"tag": "v0.60.0", "date": "2026-11-06", "beta": True}, {"tag": "v0.59.0", "date": "2026-11-05", "beta": False}])
+        self.assertEqual(got, [{"tag": "v0.60.0", "date": "2026-11-06", "beta": True, "signed": False},
+                               {"tag": "v0.59.0", "date": "2026-11-05", "beta": False, "signed": False}])
 
 
 class FrozenBuildTests(unittest.TestCase):
@@ -262,3 +259,7 @@ class SupportedReleaseTests(unittest.TestCase):
             self.assertEqual(images.supported(tag), ok, tag)
         rels = [{"tag_name": t, "assets": [{"name": f"x28-assembly-{t}.tar.gz"}]} for t in ("v0.54.0", "v0.53.1")]
         self.assertEqual([r["tag"] for r in images.releases(fetch=lambda url: json.dumps(rels).encode())], ["v0.54.0"])
+
+
+if __name__ == "__main__":
+    unittest.main()
